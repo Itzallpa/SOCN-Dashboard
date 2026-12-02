@@ -73,6 +73,11 @@
     .call-num { font-size: 1.9rem; font-weight: 800; color: #b91c1c; line-height: 1.1; font-variant-numeric: tabular-nums; }
     .call-num small { font-size: .85rem; font-weight: 600; color: #7f1d1d; margin-left: 4px; }
     .call-next { font-size: .85rem; color: var(--app-muted); }
+    .call-tab { border: 2px solid #fca5a5; background: #fff; color: #7f1d1d; border-radius: 10px; padding: 4px 14px; font-weight: 600; min-height: 40px; cursor: pointer; }
+    .call-tab b { font-size: 1.1rem; margin-left: 4px; font-variant-numeric: tabular-nums; }
+    .call-tab.active { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .call-tab:focus-visible { outline: 3px solid #991b1b; outline-offset: 2px; }
+    .call-zone { font-size: .75rem; font-weight: 700; background: #fee2e2; color: #991b1b; border-radius: 6px; padding: 1px 6px; height: fit-content; }
     .call-more { display: flex; align-items: center; justify-content: center; min-height: 64px; font-weight: 700; color: #b91c1c; cursor: pointer; border-left-color: #fca5a5; }
     .call-more:hover { background: #fee2e2; }
     .call-more:focus-visible { outline: 3px solid #dc2626; outline-offset: 2px; }
@@ -266,6 +271,18 @@
 
     // ---- Staged > CALL_TRUCK_MIN and no truck at a dock (Loading / Arrived) → "ขอรถเข้าช่องได้" ----
     const CALL_TRUCK_MIN = 300, CALL_TRUCK_SHOW = 24;   // threshold (staged orders), chips shown (most staged first)
+    const CALL_ZONE_OTHER = 'RC / SOC';
+    function callZoneOf(z) {   // 'OB_SOCN_Zone_C2' -> 'Zone C2'; 'OB_Zone_NORC-A' / '-' -> 'RC / SOC'
+      const m = String(z || '').match(/SOCN_Zone_(\w+)/i);
+      return m ? 'Zone ' + m[1].toUpperCase() : CALL_ZONE_OTHER;
+    }
+    let callZone = '';
+    try { callZone = localStorage.getItem('spx_call_zone') || ''; } catch (e) {}
+    function setCallZone(z) {
+      callZone = z; callShowAll = false;
+      try { localStorage.setItem('spx_call_zone', z); } catch (e) {}
+      renderCallTruck();
+    }
     let callShowAll = false;
     function toggleCallAll() { callShowAll = !callShowAll; renderCallTruck(); }
     const callAlerted = new Set();   // destinations already announced; cleared when they drop out → may pop again later
@@ -282,17 +299,25 @@
       [...callAlerted].forEach(n => { if (!names.has(n)) callAlerted.delete(n); });
       box.classList.toggle('d-none', !list.length);
       if (!list.length) { box.innerHTML = ''; return; }
+      // zone tabs: Zone A / B / C / C2, the RC & SOC lanes grouped together
+      const zoneCount = {};
+      list.forEach(x => { x.z = callZoneOf(x.d.zone); zoneCount[x.z] = (zoneCount[x.z] || 0) + 1; });
+      const zones = Object.keys(zoneCount).sort((a, b) => (a === CALL_ZONE_OTHER) - (b === CALL_ZONE_OTHER) || a.localeCompare(b));
+      if (callZone && !zoneCount[callZone]) callZone = '';
+      const inZone = callZone ? list.filter(x => x.z === callZone) : list;
       // TV slide scrolls through everything; at the desk the rest opens with "ดูเพิ่ม"
-      const showN = callShowAll || document.body.classList.contains('tv-trucks') ? list.length : CALL_TRUCK_SHOW;
+      const showN = callShowAll || document.body.classList.contains('tv-trucks') ? inZone.length : CALL_TRUCK_SHOW;
+      const tab = (z, label, n) => `<button type="button" class="call-tab${callZone === z ? ' active' : ''}" aria-pressed="${callZone === z}" onclick="setCallZone('${z}')">${esc(label)} <b>${n}</b></button>`;
       box.innerHTML = `<div class="call-title mb-2"><i class="fa-solid fa-truck-ramp-box" aria-hidden="true"></i>ขอรถเข้าช่องได้
           <span class="n">${list.length}</span> ปลายทาง <small>(ของรอเกิน ${fmt(CALL_TRUCK_MIN)} ชิ้น · ยังไม่มีรถที่ Dock)</small></div>
-        <div class="call-grid">${list.slice(0, showN).map(x => `<div class="call-card">
-            <div class="call-dest">${esc(x.d.destination)}</div>
+        <div class="d-flex flex-wrap gap-2 mb-2" role="group" aria-label="แยกตาม Zone">${tab('', 'ทั้งหมด', list.length)}${zones.map(z => tab(z, z, zoneCount[z])).join('')}</div>
+        <div class="call-grid">${inZone.slice(0, showN).map(x => `<div class="call-card">
+            <div class="d-flex justify-content-between gap-2"><div class="call-dest">${esc(x.d.destination)}</div><span class="call-zone flex-shrink-0">${esc(x.z.replace('Zone ', ''))}</span></div>
             <div class="call-num">${fmt(x.d.staged)}<small>ชิ้นรอ</small></div>
             <div class="call-next">${x.next ? `รถคันถัดไป ${hm(x.next.std)}` : '<b class="text-danger">ยังไม่มีรถในระบบ</b>'}</div>
           </div>`).join('')}
-          ${list.length > CALL_TRUCK_SHOW ? `<button type="button" class="call-card call-more" onclick="toggleCallAll()" aria-expanded="${callShowAll}">
-            ${callShowAll ? '<i class="fa-solid fa-chevron-up me-1" aria-hidden="true"></i>ย่อกลับ' : `<i class="fa-solid fa-chevron-down me-1" aria-hidden="true"></i>ดูเพิ่มอีก ${list.length - CALL_TRUCK_SHOW} ปลายทาง`}</button>` : ''}</div>`;
+          ${inZone.length > CALL_TRUCK_SHOW && !document.body.classList.contains('tv-trucks') ? `<button type="button" class="call-card call-more" onclick="toggleCallAll()" aria-expanded="${callShowAll}">
+            ${callShowAll ? '<i class="fa-solid fa-chevron-up me-1" aria-hidden="true"></i>ย่อกลับ' : `<i class="fa-solid fa-chevron-down me-1" aria-hidden="true"></i>ดูเพิ่มอีก ${inZone.length - CALL_TRUCK_SHOW} ปลายทาง`}</button>` : ''}</div>`;
 
       const fresh = list.filter(x => !callAlerted.has(x.d.destination));
       fresh.forEach(x => callAlerted.add(x.d.destination));
