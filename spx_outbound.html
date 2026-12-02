@@ -61,7 +61,21 @@
     #cwToggle .fa-chevron-down { transition: transform .15s; }
     .cw-collapsed #cwToggle .fa-chevron-down { transform: rotate(-90deg); }
     /* TV slideshow (?tv=1): only the truck board, its heading stays on top while the page scrolls */
-    body.tv-trucks .container-fluid > :not(#truckHead):not(#loadingBody) { display: none !important; }
+    body.tv-trucks .container-fluid > :not(#truckHead):not(#loadingBody):not(#callTruck) { display: none !important; }
+    /* Staged over the threshold and no truck at a dock yet → a truck can be called in */
+    .call-box { border: 2px solid #dc2626; background: #fef2f2; border-radius: 12px; padding: 12px 14px; }
+    .call-title { font-size: 1.35rem; font-weight: 800; color: #991b1b; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .call-title .n { background: #dc2626; color: #fff; border-radius: 10px; padding: 0 12px; font-size: 1.6rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+    .call-title small { font-size: .9rem; font-weight: 500; color: #7f1d1d; }
+    .call-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+    .call-card { background: #fff; border: 1px solid #fca5a5; border-left: 6px solid #dc2626; border-radius: 10px; padding: 8px 12px; }
+    .call-dest { font-weight: 700; font-size: 1.05rem; line-height: 1.25; }
+    .call-num { font-size: 1.9rem; font-weight: 800; color: #b91c1c; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .call-num small { font-size: .85rem; font-weight: 600; color: #7f1d1d; margin-left: 4px; }
+    .call-next { font-size: .85rem; color: var(--app-muted); }
+    .call-more { display: flex; align-items: center; justify-content: center; min-height: 64px; font-weight: 700; color: #b91c1c; cursor: pointer; border-left-color: #fca5a5; }
+    .call-more:hover { background: #fee2e2; }
+    .call-more:focus-visible { outline: 3px solid #dc2626; outline-offset: 2px; }
     html:has(body.tv-trucks), body.tv-trucks { overflow-x: clip !important; overflow-y: visible !important; }   /* overflow-x:hidden would stop the sticky heading */
     body.tv-trucks #truckHead { position: sticky; top: 0; z-index: 5; background: var(--app-bg); padding: 10px 0; margin-bottom: 0 !important; }
     body.tv-trucks .truck-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
@@ -161,6 +175,8 @@
       <div id="cwGrid" class="cw-grid"></div>
     </section>
 
+    <div id="callTruck" class="call-box mb-3 d-none" role="status" aria-live="polite"></div>
+
     <div id="truckHead" class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <h2 class="h5 fw-bold mb-0 me-2"><i class="fa-solid fa-dolly text-warning me-1"></i>รถที่ SOCN ตอนนี้</h2>
       <div class="lf-tabs" role="group" aria-label="กรองสถานะรถ">
@@ -245,6 +261,47 @@
       renderLoading();
       renderDest();
       renderCutWatch();
+      renderCallTruck();
+    }
+
+    // ---- Staged > CALL_TRUCK_MIN and no truck at a dock (Loading / Arrived) → "ขอรถเข้าช่องได้" ----
+    const CALL_TRUCK_MIN = 300, CALL_TRUCK_SHOW = 24;   // threshold (staged orders), chips shown (most staged first)
+    let callShowAll = false;
+    function toggleCallAll() { callShowAll = !callShowAll; renderCallTruck(); }
+    const callAlerted = new Set();   // destinations already announced; cleared when they drop out → may pop again later
+    function renderCallTruck() {
+      const box = document.getElementById('callTruck');
+      if (empty()) { box.classList.add('d-none'); return; }
+      const list = (spx.destinations || []).filter(d => (d.staged || 0) > CALL_TRUCK_MIN).map(d => {
+        const trips = tripsOfDest(d);
+        const atDock = trips.some(t => t.state === 'Loading' || t.state === 'Arrived');
+        return { d, atDock, next: trips.find(t => t.state === 'Pending') || null };
+      }).filter(x => !x.atDock).sort((a, b) => b.d.staged - a.d.staged);
+
+      const names = new Set(list.map(x => x.d.destination));
+      [...callAlerted].forEach(n => { if (!names.has(n)) callAlerted.delete(n); });
+      box.classList.toggle('d-none', !list.length);
+      if (!list.length) { box.innerHTML = ''; return; }
+      // TV slide scrolls through everything; at the desk the rest opens with "ดูเพิ่ม"
+      const showN = callShowAll || document.body.classList.contains('tv-trucks') ? list.length : CALL_TRUCK_SHOW;
+      box.innerHTML = `<div class="call-title mb-2"><i class="fa-solid fa-truck-ramp-box" aria-hidden="true"></i>ขอรถเข้าช่องได้
+          <span class="n">${list.length}</span> ปลายทาง <small>(ของรอเกิน ${fmt(CALL_TRUCK_MIN)} ชิ้น · ยังไม่มีรถที่ Dock)</small></div>
+        <div class="call-grid">${list.slice(0, showN).map(x => `<div class="call-card">
+            <div class="call-dest">${esc(x.d.destination)}</div>
+            <div class="call-num">${fmt(x.d.staged)}<small>ชิ้นรอ</small></div>
+            <div class="call-next">${x.next ? `รถคันถัดไป ${hm(x.next.std)}` : '<b class="text-danger">ยังไม่มีรถในระบบ</b>'}</div>
+          </div>`).join('')}
+          ${list.length > CALL_TRUCK_SHOW ? `<button type="button" class="call-card call-more" onclick="toggleCallAll()" aria-expanded="${callShowAll}">
+            ${callShowAll ? '<i class="fa-solid fa-chevron-up me-1" aria-hidden="true"></i>ย่อกลับ' : `<i class="fa-solid fa-chevron-down me-1" aria-hidden="true"></i>ดูเพิ่มอีก ${list.length - CALL_TRUCK_SHOW} ปลายทาง`}</button>` : ''}</div>`;
+
+      const fresh = list.filter(x => !callAlerted.has(x.d.destination));
+      fresh.forEach(x => callAlerted.add(x.d.destination));
+      if (fresh.length && !Swal.isVisible()) {
+        Swal.fire({ toast: true, position: 'top-end', icon: 'info', width: 440, timer: 15000, timerProgressBar: true, showConfirmButton: false, showCloseButton: true,
+          title: `ขอรถเข้าช่องได้ ${fresh.length} ปลายทาง`,
+          html: `<div style="text-align:left">` + fresh.slice(0, 3).map(x => `<div><b>${esc(x.d.destination)}</b> — ${fmt(x.d.staged)} ชิ้น</div>`).join('') +
+            (fresh.length > 3 ? `<div class="text-muted">และอีก ${fresh.length - 3} ปลายทาง</div>` : '') + `</div>` });
+      }
     }
 
     function stagedOf(dest) {
